@@ -140,6 +140,10 @@ func (a *App) setupRoutes(router *mux.Router) {
 		http.HandlerFunc(a.RequestJSON(a.HandleOauthToken, false))).
 		Methods("POST")
 	router.Handle(
+		"/auth/userinfo",
+		http.HandlerFunc(a.RequestJSON(a.UserAuthMux(a.RequestScope(a.HandleOauthUserInfo, types.AuthScopeIdentity)), false))).
+		Methods("GET")
+	router.Handle(
 		"/auth/device",
 		http.HandlerFunc(a.RequestWeb(a.UserAuthMux(a.requestDeviceFlowApproval(a.HandleOauthDevice),
 			muxAny(isStaff, isTrialCurator, isInAudit)), false))).
