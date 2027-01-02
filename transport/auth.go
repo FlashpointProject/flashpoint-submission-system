@@ -25,6 +25,7 @@ import (
 	"github.com/gofrs/uuid/v5"
 	"github.com/gorilla/mux"
 	"golang.org/x/crypto/bcrypt"
+	"golang.org/x/oauth2"
 )
 
 type discordUserResponse struct {
@@ -194,6 +195,17 @@ func (a *App) GetOpenIdConfiguration(w http.ResponseWriter, r *http.Request) {
 	writeResponse(ctx, w, config, http.StatusOK)
 }
 
+// discordRedirectURL returns the configured OAuth callback on the domain the request came to, so that
+// users stay on the domain they log in from. Unknown hosts get the first configured callback.
+func (a *App) discordRedirectURL(r *http.Request) string {
+	for _, redirectURL := range a.Conf.OauthRedirectURLs {
+		if u, err := url.Parse(redirectURL); err == nil && strings.EqualFold(u.Host, r.Host) {
+			return redirectURL
+		}
+	}
+	return a.Conf.OauthConf.RedirectURL
+}
+
 func (a *App) HandleDiscordAuth(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -209,7 +221,8 @@ func (a *App) HandleDiscordAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	http.Redirect(w, r, a.Conf.OauthConf.AuthCodeURL(state), http.StatusTemporaryRedirect)
+	redirectURI := oauth2.SetAuthURLParam("redirect_uri", a.discordRedirectURL(r))
+	http.Redirect(w, r, a.Conf.OauthConf.AuthCodeURL(state, redirectURI), http.StatusTemporaryRedirect)
 }
 
 func (a *App) HandleDiscordCallback(w http.ResponseWriter, r *http.Request) {
@@ -223,8 +236,9 @@ func (a *App) HandleDiscordCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// obtain token
-	token, err := a.Conf.OauthConf.Exchange(context.Background(), r.FormValue("code"))
+	// obtain token, redirect_uri has to be the same one that was sent in HandleDiscordAuth
+	redirectURI := oauth2.SetAuthURLParam("redirect_uri", a.discordRedirectURL(r))
+	token, err := a.Conf.OauthConf.Exchange(context.Background(), r.FormValue("code"), redirectURI)
 
 	if err != nil {
 		utils.LogCtx(ctx).Error(err)

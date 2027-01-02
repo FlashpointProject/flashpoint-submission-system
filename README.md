@@ -56,7 +56,7 @@ Create a [Discord app](https://discord.com/developers/applications) to be used w
 These variables are used in the .env file:
 * `OAUTH_CLIENT_ID` - application ID
 * `OAUTH_CLIENT_SECRET` - get it from the Discord website using the "Reset secret" button under the "OAuth" tab, do not share this
-* `OAUTH_REDIRECT_URL` - needs to match the one put in Discord for OAuth2 redirect
+* `OAUTH_REDIRECT_URL` - needs to match the one put in Discord for OAuth2 redirect. To support login from multiple domains, separate their URLs with commas, e.g. `https://a.example/auth/callback,https://b.example/auth/callback`; the first one is the default
 * `FLASHPOINT_SERVER_ID` - the server ID you copied from your own private server
 
 ##### Discord bot

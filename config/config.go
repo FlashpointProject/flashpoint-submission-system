@@ -3,8 +3,10 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/sirupsen/logrus"
 	"golang.org/x/oauth2"
@@ -13,6 +15,7 @@ import (
 type Config struct {
 	Port                          int64
 	OauthConf                     *oauth2.Config
+	OauthRedirectURLs             []string
 	HostBaseURL                   string
 	AuthBotToken                  string
 	FlashpointServerID            string
@@ -101,13 +104,30 @@ func EnvJSONList(name string) []string {
 	return result
 }
 
+// EnvURLList reads a comma-separated list of absolute http(s) URLs
+func EnvURLList(name string) []string {
+	parts := strings.Split(EnvString(name), ",")
+	result := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		u, err := url.Parse(part)
+		if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+			panic(fmt.Sprintf("invalid URL '%s' in env variable '%s'", part, name))
+		}
+		result = append(result, part)
+	}
+	return result
+}
+
 func GetConfig(l *logrus.Entry) *Config {
 	const ScopeIdentify = "identify"
+
+	oauthRedirectURLs := EnvURLList("OAUTH_REDIRECT_URL")
 
 	return &Config{
 		Port: EnvInt("PORT"),
 		OauthConf: &oauth2.Config{
-			RedirectURL:  EnvString("OAUTH_REDIRECT_URL"),
+			RedirectURL:  oauthRedirectURLs[0],
 			ClientID:     EnvString("OAUTH_CLIENT_ID"),
 			ClientSecret: EnvString("OAUTH_CLIENT_SECRET"),
 			Scopes:       []string{ScopeIdentify},
@@ -117,6 +137,7 @@ func GetConfig(l *logrus.Entry) *Config {
 				AuthStyle: oauth2.AuthStyleInParams,
 			},
 		},
+		OauthRedirectURLs:             oauthRedirectURLs,
 		HostBaseURL:                   EnvString("HOST_BASE_URL"),
 		AuthBotToken:                  EnvString("AUTH_BOT_TOKEN"),
 		FlashpointServerID:            EnvString("FLASHPOINT_SERVER_ID"),
