@@ -23,8 +23,6 @@ type AuthCodeToken struct {
 	Scope       string
 	IPAddr      string
 	State       int64
-	// PKCE challenge (S256), set for confidential clients only
-	CodeChallenge string
 }
 
 type AuthTokenResponse struct {
@@ -86,19 +84,6 @@ type ClientApplication struct {
 	Scopes            []string `json:"scopes"`
 	RedirectURIs      []string `json:"redirect_uris"`
 	OwnerUID          int64    `json:"owner_uid"`
-	// Confidential clients must use PKCE and prove their secret when exchanging an authorization code
-	Confidential bool `json:"confidential"`
-	// AllowedRoles limits who can authorize the client to users with one of these roles, empty means everyone
-	AllowedRoles []string `json:"allowed_roles"`
-}
-
-// OIDCUserInfo identifies the user to third-party apps. The ID is a string because Discord IDs do not fit into a
-// JavaScript number.
-type OIDCUserInfo struct {
-	Subject string   `json:"sub"`
-	Name    string   `json:"name"`
-	Picture string   `json:"picture"`
-	Roles   []string `json:"roles"`
 }
 
 type SessionInfo struct {

@@ -2,12 +2,9 @@ package transport
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"math/rand"
 	"net/http"
@@ -195,37 +192,6 @@ func (a *App) GetOpenIdConfiguration(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	writeResponse(ctx, w, config, http.StatusOK)
-}
-
-// HandleOauthUserInfo returns the identity of the user the access token belongs to
-func (a *App) HandleOauthUserInfo(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-
-	bpd, err := a.Service.GetBasePageData(ctx)
-	if err != nil {
-		writeError(ctx, w, err)
-		return
-	}
-	info := userInfoFromPageData(bpd)
-	if info == nil {
-		writeError(ctx, w, perr("token does not belong to a user", http.StatusForbidden))
-		return
-	}
-
-	writeResponse(ctx, w, info, http.StatusOK)
-}
-
-// userInfoFromPageData returns nil for client applications, which have no user data
-func userInfoFromPageData(bpd *types.BasePageData) *types.OIDCUserInfo {
-	if bpd.UserID == 0 {
-		return nil
-	}
-	return &types.OIDCUserInfo{
-		Subject: strconv.FormatInt(bpd.UserID, 10),
-		Name:    bpd.Username,
-		Picture: bpd.AvatarURL,
-		Roles:   bpd.UserRoles,
-	}
 }
 
 func (a *App) HandleDiscordAuth(w http.ResponseWriter, r *http.Request) {
@@ -507,32 +473,6 @@ func (a *App) HandleOauthAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := checkClientAccess(client, utils.Scope(ctx), func() ([]string, error) {
-		// Ask Discord: the roles in the database are as old as the user's last login
-		serverUser, err := a.Service.GetServerUser(ctx, uid)
-		if err != nil {
-			return nil, err
-		}
-		roles := make([]string, 0, len(serverUser.Roles))
-		for _, role := range serverUser.Roles {
-			roles = append(roles, role.Name)
-		}
-		return roles, nil
-	}); err != nil {
-		utils.LogCtx(ctx).WithField("client", client.ClientId).Error(err)
-		writeError(ctx, w, err)
-		return
-	}
-
-	codeChallenge := ""
-	if client.Confidential {
-		codeChallenge = r.Form.Get("code_challenge")
-		if codeChallenge == "" || r.Form.Get("code_challenge_method") != "S256" {
-			writeError(ctx, w, perr("S256 code_challenge is required", http.StatusBadRequest))
-			return
-		}
-	}
-
 	if r.Method == http.MethodPost {
 		// User has authorized app, generate a code and redirect
 		state := r.Form.Get("state")
@@ -545,7 +485,7 @@ func (a *App) HandleOauthAuthorize(w http.ResponseWriter, r *http.Request) {
 		q := u.Query()
 
 		// Generate code
-		code, err := a.AuthCodeStorage.NewToken(utils.UserID(ctx), client.ClientId, redirect_uri, strings.Join(validScopes, " "), logging.RequestGetRemoteAddress(r), codeChallenge)
+		code, err := a.AuthCodeStorage.NewToken(utils.UserID(ctx), client.ClientId, redirect_uri, strings.Join(validScopes, " "), logging.RequestGetRemoteAddress(r))
 		if err != nil {
 			utils.LogCtx(ctx).Error(err)
 			writeError(ctx, w, perr("failed to create auth code", http.StatusInternalServerError))
@@ -927,19 +867,6 @@ func (a *App) HandleOauthToken(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
-			if err := verifyCodeExchange(r, token, func(clientID string) (string, error) {
-				return a.Service.GetClientSecret(ctx, clientID)
-			}); err != nil {
-				utils.LogCtx(ctx).WithField("client", token.ClientID).Error(err)
-				writeError(ctx, w, perr("invalid_grant", http.StatusBadRequest))
-				return
-			}
-			if err := a.AuthCodeStorage.Use(code); err != nil {
-				utils.LogCtx(ctx).Error(err)
-				writeError(ctx, w, perr(err.Error(), http.StatusBadRequest))
-				return
-			}
-
 			authToken, err := a.Service.GenAuthToken(ctx, token.UserID, token.Scope, token.ClientID, token.IPAddr)
 			if err != nil {
 				utils.LogCtx(ctx).Error(err)
@@ -954,6 +881,14 @@ func (a *App) HandleOauthToken(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			encodedData := base64.StdEncoding.EncodeToString(authJson)
+
+			token.State = types.AuthCodeComplete
+			err = a.AuthCodeStorage.Save(token)
+			if err != nil {
+				utils.LogCtx(ctx).Error(err)
+				writeError(ctx, w, perr("failed to save token", http.StatusInternalServerError))
+				return
+			}
 
 			authTokenResponse := &types.AuthTokenResponse{
 				AccessToken: encodedData,
@@ -1357,23 +1292,7 @@ func (s *AuthCodeStorage) Get(code string) (*types.AuthCodeToken, error) {
 	return cloneAuthCodeToken(token), nil
 }
 
-// Use marks a code as used. Only one caller can succeed.
-func (s *AuthCodeStorage) Use(code string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	token, found := s.tokens[code]
-	if !found {
-		return errors.New("auth code not found")
-	}
-	if token.State == types.AuthCodeComplete {
-		return errors.New("auth code has already been used")
-	}
-	token.State = types.AuthCodeComplete
-	return nil
-}
-
-func (s *AuthCodeStorage) NewToken(uid int64, clientId string, redirectUri string, scope string, ipAddr string, codeChallenge string) (*types.AuthCodeToken, error) {
+func (s *AuthCodeStorage) NewToken(uid int64, clientId string, redirectUri string, scope string, ipAddr string) (*types.AuthCodeToken, error) {
 	// Generate the code
 	code := make([]byte, 32)
 	for i := range code {
@@ -1392,8 +1311,6 @@ func (s *AuthCodeStorage) NewToken(uid int64, clientId string, redirectUri strin
 		Scope:       scope,
 		IPAddr:      ipAddr,
 		State:       types.AuthCodePending,
-
-		CodeChallenge: codeChallenge,
 	}
 
 	err := s.Save(token)
@@ -1433,58 +1350,6 @@ func (s *AuthCodeStorage) Cleanup() {
 func cloneAuthCodeToken(token *types.AuthCodeToken) *types.AuthCodeToken {
 	cloned := *token
 	return &cloned
-}
-
-// checkClientAccess decides whether the current user may authorize the client. A confidential client needs a full login
-// session: otherwise a limited token of another app could be traded for a login as its user.
-func checkClientAccess(client *types.ClientApplication, scope string, getRoles func() ([]string, error)) error {
-	if client.Confidential && scope != types.AuthScopeAll {
-		return perr("a full FPFSS session is required", http.StatusForbidden)
-	}
-	if len(client.AllowedRoles) == 0 {
-		return nil
-	}
-	roles, err := getRoles()
-	if err != nil {
-		return fmt.Errorf("failed to check user roles: %w", err)
-	}
-	if !constants.HasAnyRole(roles, client.AllowedRoles) {
-		return perr("your roles do not give you access to this application", http.StatusForbidden)
-	}
-	return nil
-}
-
-// verifyCodeExchange checks that an authorization code is redeemed by the client it was issued to. It applies when
-// either side is a confidential client, so a code issued to another app cannot be used to log into a confidential one.
-// Other clients keep working as before.
-func verifyCodeExchange(r *http.Request, token *types.AuthCodeToken, getSecret func(clientID string) (string, error)) error {
-	clientID, clientSecret, hasAuth := r.BasicAuth()
-	presented := clients.Find(clientID)
-	issuedTo := clients.Find(token.ClientID)
-
-	if !(issuedTo != nil && issuedTo.Confidential) && !(presented != nil && presented.Confidential) {
-		return nil
-	}
-
-	if !hasAuth || clientID != token.ClientID {
-		return errors.New("code was not issued to this client")
-	}
-	storedSecret, err := getSecret(clientID)
-	if err != nil {
-		return err
-	}
-	if clientSecret == "" || !matchClientSecret(clientSecret, storedSecret) {
-		return errors.New("client secret does not match")
-	}
-	if r.PostForm.Get("redirect_uri") != token.RedirectUri {
-		return errors.New("redirect_uri does not match")
-	}
-	sum := sha256.Sum256([]byte(r.PostForm.Get("code_verifier")))
-	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
-	if subtle.ConstantTimeCompare([]byte(challenge), []byte(token.CodeChallenge)) != 1 {
-		return errors.New("code_verifier does not match")
-	}
-	return nil
 }
 
 func hashClientSecret(secret string) (string, error) {
